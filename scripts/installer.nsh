@@ -167,25 +167,12 @@ Function _ci_StrContains
 FunctionEnd
 
 !macro customUnInstall
-  ; Remove resources\cli from user PATH
-  ClearErrors
-  ReadRegStr $0 HKCU "Environment" "Path"
-  IfErrors _cu_pathDone
-  StrCmp $0 "" _cu_pathDone
+  ; NOTE: We intentionally do NOT remove our CLI path from user PATH during uninstall.
+  ; This avoids complex PATH manipulation issues that could break the user's environment.
+  ; The CLI path remaining in PATH is harmless - users can manually remove it if needed.
 
-  ; Remove our entry (with leading or trailing semicolons)
-  Push $0
-  Push "$INSTDIR\resources\cli"
-  Call un._cu_RemoveFromPath
-  Pop $0
-
-  ; Write the modified PATH back (even if empty)
-  ; We preserve the user PATH registry entry to avoid breaking system environment
-  ; Windows will merge this with system PATH when processes start
-  WriteRegExpandStr HKCU "Environment" "Path" $0
-
-  _cu_pathBroadcast:
-    SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=500
+  ; Broadcast WM_SETTINGCHANGE to refresh environment variables
+  SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=500
 
   _cu_pathDone:
 
