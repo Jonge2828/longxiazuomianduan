@@ -82,10 +82,9 @@
   ; Add resources\cli to the current user's PATH for openclaw CLI.
   ; Read current PATH, skip if already present, append otherwise.
   ;
-  ; ReadRegStr silently returns "" when the value exceeds the NSIS string
-  ; buffer (8192 chars for the electron-builder large-strings build).
-  ; Without an error-flag check we would overwrite the entire user PATH with
-  ; only our CLI directory, destroying every other PATH entry.
+  ; IMPORTANT: ReadRegStr returns "" if the registry value is empty (not an error).
+  ; If user PATH was cleared by a previous uninstall, we must preserve system PATH
+  ; by reading HKLM\System PATH and merging it. Otherwise we destroy the user's PATH.
   ClearErrors
   ReadRegStr $0 HKCU "Environment" "Path"
   IfErrors _ci_readFailed
@@ -104,6 +103,16 @@
   Goto _ci_write
 
   _ci_setNew:
+    ; User PATH is empty (possibly cleared by previous uninstall).
+    ; Preserve system PATH to avoid breaking the user's environment.
+    ; Read system PATH from HKLM and merge with our CLI directory.
+    ReadRegStr $1 HKLM "SYSTEM\CurrentControlSet\Control\Session Manager\Environment" "Path"
+    IfErrors _ci_noSystemPath
+    StrCpy $0 "$1;$INSTDIR\resources\cli"
+    Goto _ci_write
+
+  _ci_noSystemPath:
+    ; No system PATH found (unlikely), just set our CLI directory
     StrCpy $0 "$INSTDIR\resources\cli"
 
   _ci_write:
@@ -158,28 +167,12 @@ Function _ci_StrContains
 FunctionEnd
 
 !macro customUnInstall
-  ; Remove resources\cli from user PATH
-  ClearErrors
-  ReadRegStr $0 HKCU "Environment" "Path"
-  IfErrors _cu_pathDone
-  StrCmp $0 "" _cu_pathDone
+  ; NOTE: We intentionally do NOT remove our CLI path from user PATH during uninstall.
+  ; This avoids complex PATH manipulation issues that could break the user's environment.
+  ; The CLI path remaining in PATH is harmless - users can manually remove it if needed.
 
-  ; Remove our entry (with leading or trailing semicolons)
-  Push $0
-  Push "$INSTDIR\resources\cli"
-  Call un._cu_RemoveFromPath
-  Pop $0
-
-  ; If PATH is now empty, delete the registry value instead of writing ""
-  StrCmp $0 "" _cu_deletePath
-  WriteRegExpandStr HKCU "Environment" "Path" $0
-  Goto _cu_pathBroadcast
-
-  _cu_deletePath:
-    DeleteRegValue HKCU "Environment" "Path"
-
-  _cu_pathBroadcast:
-    SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=500
+  ; Broadcast WM_SETTINGCHANGE to refresh environment variables
+  SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=500
 
   _cu_pathDone:
 
