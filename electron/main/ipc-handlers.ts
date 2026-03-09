@@ -58,12 +58,14 @@ type AppRequest = {
   payload?: unknown;
 };
 
+type AppErrorCode = 'VALIDATION' | 'PERMISSION' | 'TIMEOUT' | 'GATEWAY' | 'INTERNAL' | 'UNSUPPORTED';
+
 type AppResponse = {
   id?: string;
   ok: boolean;
   data?: unknown;
   error?: {
-    code: 'VALIDATION' | 'PERMISSION' | 'TIMEOUT' | 'GATEWAY' | 'INTERNAL' | 'UNSUPPORTED';
+    code: AppErrorCode;
     message: string;
     details?: unknown;
   };
@@ -135,7 +137,7 @@ export function registerIpcHandlers(
   registerFileHandlers();
 }
 
-function mapAppErrorCode(error: unknown): AppResponse['error']['code'] {
+function mapAppErrorCode(error: unknown): AppErrorCode {
   const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
   if (msg.includes('timeout')) return 'TIMEOUT';
   if (msg.includes('permission') || msg.includes('denied') || msg.includes('forbidden')) return 'PERMISSION';
@@ -505,14 +507,20 @@ function registerUnifiedRequestHandlers(gatewayManager: GatewayManager): void {
             break;
           }
           if (request.action === 'create') {
+            type CronCreateInput = { name: string; message: string; schedule: string; enabled?: boolean };
             const payload = request.payload as
-              | { input?: { name: string; message: string; schedule: string; enabled?: boolean } }
-              | [{ name: string; message: string; schedule: string; enabled?: boolean }]
-              | { name: string; message: string; schedule: string; enabled?: boolean }
+              | { input?: CronCreateInput }
+              | [CronCreateInput]
+              | CronCreateInput
               | undefined;
-            const input = Array.isArray(payload)
-              ? payload[0]
-              : ('input' in (payload ?? {}) ? (payload as { input: { name: string; message: string; schedule: string; enabled?: boolean } }).input : payload);
+            let input: CronCreateInput | undefined;
+            if (Array.isArray(payload)) {
+              input = payload[0];
+            } else if (payload && typeof payload === 'object' && 'input' in payload) {
+              input = payload.input;
+            } else {
+              input = payload as CronCreateInput | undefined;
+            }
             if (!input) throw new Error('Invalid cron.create payload');
             const gatewayInput = {
               name: input.name,
@@ -1308,6 +1316,56 @@ function registerOpenClawHandlers(gatewayManager: GatewayManager): void {
     }
   }
 
+  async function ensureQQBotPluginInstalled(): Promise<{ installed: boolean; warning?: string }> {
+    const targetDir = join(homedir(), '.openclaw', 'extensions', 'qqbot');
+    const targetManifest = join(targetDir, 'openclaw.plugin.json');
+
+    if (existsSync(targetManifest)) {
+      logger.info('QQ Bot plugin already installed from local mirror');
+      return { installed: true };
+    }
+
+    const candidateSources = app.isPackaged
+      ? [
+        join(process.resourcesPath, 'openclaw-plugins', 'qqbot'),
+        join(process.resourcesPath, 'app.asar.unpacked', 'build', 'openclaw-plugins', 'qqbot'),
+        join(process.resourcesPath, 'app.asar.unpacked', 'openclaw-plugins', 'qqbot')
+      ]
+      : [
+        join(app.getAppPath(), 'build', 'openclaw-plugins', 'qqbot'),
+        join(process.cwd(), 'build', 'openclaw-plugins', 'qqbot'),
+        join(__dirname, '../../build/openclaw-plugins/qqbot'),
+      ];
+
+    const sourceDir = candidateSources.find((dir) => existsSync(join(dir, 'openclaw.plugin.json')));
+    if (!sourceDir) {
+      logger.warn('Bundled QQ Bot plugin mirror not found in candidate paths', { candidateSources });
+      return {
+        installed: false,
+        warning: `Bundled QQ Bot plugin mirror not found. Checked: ${candidateSources.join(' | ')}`,
+      };
+    }
+
+    try {
+      mkdirSync(join(homedir(), '.openclaw', 'extensions'), { recursive: true });
+      rmSync(targetDir, { recursive: true, force: true });
+      cpSync(sourceDir, targetDir, { recursive: true, dereference: true });
+
+      if (!existsSync(targetManifest)) {
+        return { installed: false, warning: 'Failed to install QQ Bot plugin mirror (manifest missing).' };
+      }
+
+      logger.info(`Installed QQ Bot plugin from bundled mirror: ${sourceDir}`);
+      return { installed: true };
+    } catch (error) {
+      logger.warn('Failed to install QQ Bot plugin from bundled mirror:', error);
+      return {
+        installed: false,
+        warning: 'Failed to install bundled QQ Bot plugin mirror',
+      };
+    }
+  }
+
   // Get OpenClaw package status
   ipcMain.handle('openclaw:status', () => {
     const status = getOpenClawStatus();
@@ -1367,6 +1425,27 @@ function registerOpenClawHandlers(gatewayManager: GatewayManager): void {
           return {
             success: false,
             error: installResult.warning || 'DingTalk plugin install failed',
+          };
+        }
+        await saveChannelConfig(channelType, config);
+        if (gatewayManager.getStatus().state !== 'stopped') {
+          logger.info(`Scheduling Gateway reload after channel:saveConfig (${channelType})`);
+          gatewayManager.debouncedReload();
+        } else {
+          logger.info(`Gateway is stopped; skip immediate reload after channel:saveConfig (${channelType})`);
+        }
+        return {
+          success: true,
+          pluginInstalled: installResult.installed,
+          warning: installResult.warning,
+        };
+      }
+      if (channelType === 'qqbot') {
+        const installResult = await ensureQQBotPluginInstalled();
+        if (!installResult.installed) {
+          return {
+            success: false,
+            error: installResult.warning || 'QQ Bot plugin install failed',
           };
         }
         await saveChannelConfig(channelType, config);

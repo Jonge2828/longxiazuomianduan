@@ -111,6 +111,21 @@ export async function saveChannelConfig(
         }
     }
 
+    // QQ Bot is a channel plugin; make sure it's explicitly allowed.
+    // Newer OpenClaw versions may not load non-bundled plugins when allowlist is empty.
+    if (channelType === 'qqbot') {
+        if (!currentConfig.plugins) {
+            currentConfig.plugins = {};
+        }
+        currentConfig.plugins.enabled = true;
+        const allow = Array.isArray(currentConfig.plugins.allow)
+            ? currentConfig.plugins.allow as string[]
+            : [];
+        if (!allow.includes('qqbot')) {
+            currentConfig.plugins.allow = [...allow, 'qqbot'];
+        }
+    }
+
     // Plugin-based channels (e.g. WhatsApp) go under plugins.entries, not channels
     if (PLUGIN_CHANNELS.includes(channelType)) {
         if (!currentConfig.plugins) {
@@ -194,12 +209,12 @@ export async function saveChannelConfig(
 
     // Special handling for Feishu: default to open DM policy with wildcard allowlist
     if (channelType === 'feishu') {
-        const existingConfig = currentConfig.channels[channelType] || {};
+        const existingConfig = currentConfig.channels[channelType] as Record<string, unknown> || {};
         transformedConfig.dmPolicy = transformedConfig.dmPolicy ?? existingConfig.dmPolicy ?? 'open';
 
-        let allowFrom = transformedConfig.allowFrom ?? existingConfig.allowFrom ?? ['*'];
+        let allowFrom = (transformedConfig.allowFrom ?? existingConfig.allowFrom ?? ['*']) as string[];
         if (!Array.isArray(allowFrom)) {
-            allowFrom = [allowFrom];
+            allowFrom = [allowFrom] as string[];
         }
 
         if (transformedConfig.dmPolicy === 'open' && !allowFrom.includes('*')) {
